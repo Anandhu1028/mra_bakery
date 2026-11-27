@@ -44,8 +44,8 @@ export default function Dishes() {
           }`}
         >
           <h2
-            className="text-3xl uppercase leading-tight tracking-[0.035em] text-[#2d241d] sm:text-4xl md:text-5xl"
-            style={{ fontFamily: "'Bebas Neue', sans-serif" }}
+            className="text-3xl font-semibold leading-tight text-[#2d241d] sm:text-4xl md:text-5xl"
+            style={{ fontFamily: "'Dancing Script', cursive" }}
           >
             Crafted Under Living <span className="text-[#f25050]">Embers</span>
           </h2>

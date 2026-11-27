@@ -4,46 +4,70 @@ import { useEffect, useRef } from "react";
 import { useSmoothScroll } from "@/context/SmoothScrollContext";
 
 // ─── Frame Manifest ───────────────────────────────────────────────────────────
-// Source: public/hero1-webp/ (q85 WebP, avg ~68 KB vs ~1.3 MB PNG = 95% smaller)
-// 195 valid frames out of 197 (106, 109 missing from source footage)
-const FIRST_FRAME_NUMBER = 1;
-const LAST_FRAME_NUMBER = 197;
-const MISSING_FRAME_NUMBERS = new Set([106, 109]);
-const FRAME_NUMBERS = Array.from(
-  { length: LAST_FRAME_NUMBER - FIRST_FRAME_NUMBER + 1 },
-  (_, index) => FIRST_FRAME_NUMBER + index
-).filter((frame) => !MISSING_FRAME_NUMBERS.has(frame));
-const FRAME_URLS = FRAME_NUMBERS.map(
-  (frame) => `/hero1-webp/frame_${String(frame).padStart(3, "0")}.webp`
+const SEQUENCES = ["hero1", "hero2", "hero3"];
+const FRAMES_PER_SEQUENCE = 190;
+const FRAME_URLS = SEQUENCES.flatMap((sequence) =>
+  Array.from(
+    { length: FRAMES_PER_SEQUENCE },
+    (_, index) =>
+      `/heroframe/${sequence}/frame_${String(index + 1).padStart(6, "0")}.webp`
+  )
 );
-const TOTAL_FRAMES = FRAME_URLS.length; // 195 frames
+const TOTAL_FRAMES = FRAME_URLS.length;
+const sequenceFrameIndex = (sequence, frameNumber) =>
+  SEQUENCES.indexOf(sequence) * FRAMES_PER_SEQUENCE + frameNumber - 1;
+const TEXT_OVERLAYS = [
+  {
+    startFrame: sequenceFrameIndex("hero1", 18),
+    endFrame: sequenceFrameIndex("hero1", 190),
+    text: "CRAFTED WITH PASSION",
+    lead: "CRAFTED WITH",
+    highlight: "PASSION",
+    color: "white",
+    description:
+      "Exceptional cakes, baked with the finest ingredients and a passion for perfection.",
+  },
+  {
+    startFrame: sequenceFrameIndex("hero2", 100),
+    endFrame: sequenceFrameIndex("hero2", 190),
+    text: "FRESHLY MADE, EVERY DAY",
+    lead: "FRESHLY MADE,",
+    highlight: "EVERY DAY",
+    color: "white",
+    description:
+      "Freshly prepared each day with quality ingredients and a little extra care.",
+  },
+  {
+    startFrame: sequenceFrameIndex("hero3", 58),
+    endFrame: sequenceFrameIndex("hero3", 190),
+    text: "BAKED WITH LOVE",
+    lead: "BAKED WITH",
+    highlight: "LOVE",
+    color: "chocolate",
+    description:
+      "Baked with care, using the finest ingredients for a taste worth sharing.",
+  },
+];
 
 // ─── Scroll Phase Map ──────────────────────────────────────────────────────────
-// Phase A [0.00–0.03]:  Hero text fully visible & stable on pure black
-// Phase B [0.03–0.08]:  Text fades out smoothly to blackout
-// Phase C [0.05–0.20]:  Frame 001 smooth fade-in (hits ~65% opacity at 0.15)
-// Phase D [0.15–1.00]:  At 65% visibility, scroll advances frames 001–197 smoothly
 const PHASES = {
-  hold:    [0,    0.03],
-  textOut: [0.03, 0.08],
-  frameIn: [0.05, 0.20],
-  play:    [0.15, 1.0],
+  play:    [0, 1.0],
 };
 
 // ─── Rendering & Loading Config ────────────────────────────────────────────────
-const SCROLL_HEIGHT_VH      = 700;
+const SCROLL_HEIGHT_VH      = 2100;
 const BACKGROUND_COLOR      = "#000000";
 
 // Time-based LERP — frame-rate-independent interpolation constant (seconds).
 // A value of 0.09 means 90% of remaining distance covered every 100ms.
-const LERP_TAU              = 0.085; // exponential time constant (lower = faster catch-up)
+const LERP_TAU              = 0.045; // exponential time constant (lower = faster catch-up)
 
 // Frame preloading buffer — wider on each side for fast scrollers
-const FRAME_AHEAD           = 50;   // frames to preload in scroll direction
-const FRAME_BEHIND          = 20;   // frames to keep behind playhead
-const FRAME_EVICT_PADDING   = 15;   // extra hysteresis beyond keep window
-const MAX_CONCURRENT_LOADS  = 8;    // parallel fetches (HTTP/2 supports many)
-const INITIAL_PRELOAD_COUNT = 60;   // first batch loaded immediately on mount
+const FRAME_AHEAD           = 24;   // frames to preload in scroll direction
+const FRAME_BEHIND          = 6;    // frames to keep behind playhead
+const FRAME_EVICT_PADDING   = 6;    // extra hysteresis beyond keep window
+const MAX_CONCURRENT_LOADS  = 6;    // parallel fetches (HTTP/2 supports many)
+const INITIAL_PRELOAD_COUNT = 24;   // first batch loaded immediately on mount
 
 // ─── Utilities ────────────────────────────────────────────────────────────────
 function clamp(value) {
@@ -58,50 +82,32 @@ function frameIndexForProgress(progress, firstFrameReady) {
   return Math.min(TOTAL_FRAMES - 1, Math.round(frameProgress * (TOTAL_FRAMES - 1)));
 }
 
+function textOpacityForFrame(frameIndex, startFrame, endFrame) {
+  if (frameIndex < startFrame || frameIndex > endFrame) return 0;
+
+  const fadeFrames = 5;
+  return Math.min(
+    1,
+    (frameIndex - startFrame + 1) / fadeFrames,
+    (endFrame - frameIndex + 1) / fadeFrames
+  );
+}
+
 // ─── Component ────────────────────────────────────────────────────────────────
 export default function Hero2Sequence() {
   const { markImagesReady } = useSmoothScroll() || {};
   const sectionRef      = useRef(null);
   const canvasRef       = useRef(null);
-  const textWrapRef     = useRef(null);
+  const textOverlayRefs = useRef([]);
   const imagesRef       = useRef(new Array(TOTAL_FRAMES).fill(null));
   const targetProgressRef  = useRef(0);
   const currentProgressRef = useRef(0);
   const targetFrameRef  = useRef(0);
 
-  // ── Preloader gate: start hero text animation only after preloader exits ──
-  useEffect(() => {
-    const textWrap = textWrapRef.current;
-    if (!textWrap) return undefined;
-
-    const startIntro = () => {
-      textWrap.classList.add("hero-intro-play");
-      textWrap.classList.remove("hero-intro-wait");
-    };
-
-    const hasLoadingPreloader =
-      typeof document !== "undefined" &&
-      !!document.querySelector('[role="status"][aria-label="Loading"]');
-
-    if (!hasLoadingPreloader) {
-      startIntro();
-      return undefined;
-    }
-
-    window.addEventListener("preloader:done", startIntro, { once: true });
-    const timer = setTimeout(startIntro, 2800);
-
-    return () => {
-      window.removeEventListener("preloader:done", startIntro);
-      clearTimeout(timer);
-    };
-  }, []);
-
   // ── Main animation engine ─────────────────────────────────────────────────
   useEffect(() => {
     const section = sectionRef.current;
     const canvas  = canvasRef.current;
-    const textWrap = textWrapRef.current;
     const images  = imagesRef.current;
     if (!section || !canvas) return undefined;
 
@@ -122,49 +128,37 @@ export default function Hero2Sequence() {
     let disposed         = false;
     let lastRafTime      = 0;
     let lastLoggedPhase  = "";
+    let scrollDirection  = 1;
 
     // ── Phase / style update ──────────────────────────────────────────────────
     const getActivePhase = (progress) => {
-      if (progress < PHASES.hold[1])    return "A: text stable";
-      if (progress < PHASES.textOut[1]) return "B: text fading";
-      if (progress < PHASES.play[0])    return "C: frame fade-in";
-      if (progress < PHASES.play[1])    return "D: frame playback";
-      return "E: complete";
+      if (progress < PHASES.play[0]) return "A: frame hold";
+      if (progress < PHASES.play[1]) return "B: frame playback";
+      return "C: complete";
     };
 
     const updatePhaseStyles = (progress) => {
-      const [outStart, outEnd] = PHASES.textOut;
-      const [inStart,  inEnd ] = PHASES.frameIn;
+      const opacity = firstFrameReady ? "1" : "0";
+      if (canvas.style.opacity !== opacity) canvas.style.opacity = opacity;
 
-      // Text exit
-      const textExit = progress <= outStart
-        ? 0
-        : clamp((progress - outStart) / (outEnd - outStart));
-      const textOpacity = 1 - textExit;
+      const currentFrame = frameIndexForProgress(progress, firstFrameReady);
+      for (let i = 0; i < TEXT_OVERLAYS.length; i += 1) {
+        const element = textOverlayRefs.current[i];
+        if (!element) continue;
 
-      // Frame fade-in
-      const frameProgress = progress <= inStart
-        ? 0
-        : clamp((progress - inStart) / (inEnd - inStart));
-      const frameOpacity = firstFrameReady
-        ? (progress >= inEnd ? 1 : frameProgress)
-        : 0;
-
-      // DOM writes
-      if (textWrap) {
-        const isBlackout = progress >= outEnd;
-        textWrap.style.opacity     = isBlackout ? "0" : String(textOpacity);
-        textWrap.style.visibility  = isBlackout ? "hidden" : "visible";
-        textWrap.style.transform   = isBlackout
-          ? "translate3d(0, -20px, 0)"
-          : `translate3d(0, ${-textExit * 20}px, 0) scale(${1 - textExit * 0.02})`;
-        textWrap.style.filter      = !isBlackout && textExit > 0.05
-          ? `blur(${textExit * 4}px)`
-          : "none";
-        textWrap.style.pointerEvents = isBlackout ? "none" : "auto";
+        const textOpacity = textOpacityForFrame(
+          currentFrame,
+          TEXT_OVERLAYS[i].startFrame,
+          TEXT_OVERLAYS[i].endFrame
+        );
+        const opacityValue = String(textOpacity);
+        const visibilityValue = textOpacity > 0 ? "visible" : "hidden";
+        if (element.style.opacity !== opacityValue) element.style.opacity = opacityValue;
+        if (element.style.visibility !== visibilityValue) {
+          element.style.visibility = visibilityValue;
+        }
+        element.style.transform = `translate3d(0, ${(1 - textOpacity) * 14}px, 0)`;
       }
-
-      canvas.style.opacity = String(frameOpacity);
 
       // Phase logging (dev only, cheap — only fires on phase change)
       const phase = getActivePhase(progress);
@@ -211,6 +205,8 @@ export default function Hero2Sequence() {
       if (!url) return Promise.reject(new Error(`Invalid frame index ${index}`));
 
       const image = new Image();
+      image.decoding = "async";
+      image.fetchPriority = index === targetFrameRef.current ? "high" : "auto";
       pendingImages.set(index, image);
 
       return new Promise((resolve, reject) => {
@@ -282,8 +278,8 @@ export default function Hero2Sequence() {
         let nearestDistance = Infinity;
         const target = targetFrameRef.current;
         for (const index of queuedFrames) {
-          // Slight forward bias: frames ahead cost less than frames behind
-          const fwdBias = index >= target ? 0 : 5;
+          const isInScrollDirection = (index - target) * scrollDirection >= 0;
+          const fwdBias = isInScrollDirection ? 0 : 5;
           const distance = Math.abs(index - target) + fwdBias;
           if (distance < nearestDistance) {
             nearestDistance = distance;
@@ -308,6 +304,7 @@ export default function Hero2Sequence() {
               resizeCanvas();
               drawFrame(0, true);
               updatePhaseStyles(currentProgressRef.current);
+              window.dispatchEvent(new Event("hero:ready"));
               startInitialBatch();
             } else {
               const currentFrame = frameIndexForProgress(currentProgressRef.current, firstFrameReady);
@@ -338,16 +335,20 @@ export default function Hero2Sequence() {
     };
 
     const queueFramesAround = (targetIndex) => {
-      const first = Math.max(0, targetIndex - FRAME_BEHIND);
-      const last  = Math.min(TOTAL_FRAMES - 1, targetIndex + FRAME_AHEAD);
+      const behind = scrollDirection > 0 ? FRAME_BEHIND : FRAME_AHEAD;
+      const ahead = scrollDirection > 0 ? FRAME_AHEAD : FRAME_BEHIND;
+      const first = Math.max(0, targetIndex - behind);
+      const last  = Math.min(TOTAL_FRAMES - 1, targetIndex + ahead);
       for (let i = first; i <= last; i += 1) queueFrame(i);
       pumpQueue();
     };
 
     const evictDistantFrames = (targetIndex) => {
       const displayedIndex = frameIndexForProgress(currentProgressRef.current, firstFrameReady);
-      const keepFrom    = Math.min(targetIndex, displayedIndex) - FRAME_BEHIND  - FRAME_EVICT_PADDING;
-      const keepThrough = Math.max(targetIndex, displayedIndex) + FRAME_AHEAD   + FRAME_EVICT_PADDING;
+      const behind = scrollDirection > 0 ? FRAME_BEHIND : FRAME_AHEAD;
+      const ahead = scrollDirection > 0 ? FRAME_AHEAD : FRAME_BEHIND;
+      const keepFrom    = Math.min(targetIndex, displayedIndex) - behind - FRAME_EVICT_PADDING;
+      const keepThrough = Math.max(targetIndex, displayedIndex) + ahead + FRAME_EVICT_PADDING;
 
       // Always keep frame 0 cached (first frame, shown before scroll)
       for (let i = 1; i < images.length; i += 1) {
@@ -408,7 +409,7 @@ export default function Hero2Sequence() {
 
     // ── Canvas resize ─────────────────────────────────────────────────────────
     const resizeCanvas = () => {
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
       const displayWidth  = canvas.clientWidth  || window.innerWidth;
       const displayHeight = canvas.clientHeight || window.innerHeight;
       const targetWidth   = Math.max(1, Math.round(displayWidth  * dpr));
@@ -431,6 +432,9 @@ export default function Hero2Sequence() {
       const progress    = scrollRange > 0 ? clamp(-sectionRect.top / scrollRange) : 0;
       const targetIndex = frameIndexForProgress(progress, firstFrameReady);
 
+      if (targetIndex !== targetFrameRef.current) {
+        scrollDirection = targetIndex > targetFrameRef.current ? 1 : -1;
+      }
       targetProgressRef.current = progress;
       targetFrameRef.current    = targetIndex;
 
@@ -492,52 +496,52 @@ export default function Hero2Sequence() {
           style={{ opacity: 0, backgroundColor: BACKGROUND_COLOR }}
         />
 
-        <div className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center px-3 text-center sm:px-6">
-          <div
-            ref={textWrapRef}
-            className="hero-intro-wait mx-auto w-full max-w-6xl will-change-[opacity,transform,filter]"
-          >
-            {/* Heading */}
-            <h1 className="text-2xl font-extrabold uppercase leading-[1.05] tracking-[-0.04em] sm:text-4xl md:text-6xl md:tracking-tight lg:text-7xl">
-              <span className="hero-line hero-line-1">
-                <span className="hero-half hero-left">
-                  <span className="hero-mask hero-grad-white">CRAFTED WITH</span>
-                </span>
-                <span className="hero-half hero-right hero-glow">
-                  <span className="hero-mask hero-grad-red">PASSION,</span>
-                </span>
-              </span>
-
-              <span className="hero-line hero-line-2 mt-1">
-                <span className="hero-half hero-left">
-                  <span className="hero-mask hero-grad-white">SERVED WITH</span>
-                </span>
-                <span className="hero-half hero-right">
-                  <span className="hero-mask hero-grad-white">LOVE</span>
-                </span>
-              </span>
-            </h1>
-
+        <div className="pointer-events-none absolute inset-0 z-10 grid items-center justify-items-start px-5 sm:px-8 md:px-12">
+          {TEXT_OVERLAYS.map((overlay, index) => (
             <div
-              aria-hidden="true"
-              className="hero-divider mx-auto mt-6 h-px w-[120px]"
-              style={{
-                background:
-                  "linear-gradient(to right, transparent, #dc2626, transparent)",
+              key={overlay.text}
+              ref={(element) => {
+                textOverlayRefs.current[index] = element;
               }}
-            />
-
-          </div>
+              className="hero-scroll-overlay col-start-1 row-start-1 w-full max-w-[90vw] text-left"
+              style={{
+                opacity: 0,
+                visibility: "hidden",
+                transform: "translate3d(0, 14px, 0)",
+              }}
+            >
+              <h2
+                className="text-4xl font-black uppercase leading-[0.84] tracking-[-0.045em] sm:text-5xl md:text-6xl lg:text-7xl"
+                style={{ fontFamily: "'Playfair Display', Georgia, serif" }}
+              >
+                <span
+                  className={`block ${
+                    overlay.color === "chocolate"
+                      ? "text-[#5b2c1a]"
+                      : "text-[#f5ecd9]"
+                  }`}
+                >
+                  {overlay.lead}
+                </span>
+                <span className="hero-gold-text block italic">
+                  {overlay.highlight}
+                </span>
+              </h2>
+              <p
+                className={`mt-3 max-w-sm text-xs italic leading-relaxed sm:mt-5 sm:text-sm md:text-base ${
+                  overlay.color === "chocolate"
+                    ? "text-[#5b2c1a]"
+                    : "text-[#f5ecd9]/90"
+                }`}
+                style={{ fontFamily: "'Playfair Display', Georgia, serif" }}
+              >
+                {overlay.description}
+              </p>
+            </div>
+          ))}
         </div>
       </div>
 
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-x-0 bottom-0 z-20 h-20 md:h-28"
-        style={{
-          background: `linear-gradient(to bottom, rgba(0, 0, 0, 0) 0%, ${BACKGROUND_COLOR} 100%)`,
-        }}
-      />
     </section>
   );
 }

@@ -131,6 +131,31 @@ body {
   100% { opacity: 1; transform: translateY(0); }
 }
 
+.hero-scroll-overlay {
+  transition:
+    opacity 420ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 520ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.hero-gold-text {
+  background-image: linear-gradient(
+    180deg,
+    #f8e8b3 0%,
+    #d2a84e 55%,
+    #f6e3a7 100%
+  );
+  background-clip: text;
+  -webkit-background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hero-scroll-overlay {
+    transition: none;
+  }
+}
+
 /* ================= HERO INTRO: split text joins at center ================= */
 
 @property --fade {

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import Image from "next/image";
 import { NAV_LINKS } from "@/lib/content";
 import { useApp } from "@/context/AppContext";
@@ -29,13 +29,24 @@ export default function Navbar() {
   const { t, cartCount, openCart, headerCounterBump } = useApp();
   const { scrollTo } = useSmoothScroll();
   const [isScrolledPastHero, setIsScrolledPastHero] = useState(false);
+  const [showNavBackground, setShowNavBackground] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [activeLinkId, setActiveLinkId] = useState("hero-track");
+  const headerRef = useRef(null);
 
   useEffect(() => {
     const handleScroll = () => {
       const threshold = window.innerHeight * 0.85;
       setIsScrolledPastHero(window.scrollY > threshold);
+
+      const foodShowcase = document.getElementById("food-showcase");
+      const headerHeight = headerRef.current?.offsetHeight ?? 0;
+      setShowNavBackground(
+        Boolean(
+          foodShowcase &&
+            foodShowcase.getBoundingClientRect().top <= headerHeight
+        )
+      );
 
       const activationLine = Math.max(100, window.innerHeight * 0.3);
       let currentLinkId = NAV_LINKS[0]?.id ?? "hero-track";
@@ -78,10 +89,11 @@ export default function Navbar() {
   return (
     <>
       <header
+        ref={headerRef}
         className={`fixed top-0 inset-x-0 z-40 transition-all duration-500 ${
-          isScrolledPastHero
+          showNavBackground
             ? "bg-[#120f0d]/95 backdrop-blur-2xl py-1.5 sm:py-2 shadow-[0_12px_40px_rgba(0,0,0,0.35)]"
-            : "bg-gradient-to-b from-[#100d0b]/95 via-[#100d0b]/55 to-transparent py-2 sm:py-3"
+            : "bg-transparent py-2 sm:py-3"
         }`}
       >
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex items-center justify-between">

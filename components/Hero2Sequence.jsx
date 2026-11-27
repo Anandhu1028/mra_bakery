@@ -6,11 +6,16 @@ import { useSmoothScroll } from "@/context/SmoothScrollContext";
 // ─── Frame Manifest ───────────────────────────────────────────────────────────
 const SEQUENCES = ["hero1", "hero2", "hero3"];
 const FRAMES_PER_SEQUENCE = 190;
+const FRAME_EXTENSIONS = {
+  hero1: "png",
+  hero2: "png",
+  hero3: "webp",
+};
 const FRAME_URLS = SEQUENCES.flatMap((sequence) =>
   Array.from(
     { length: FRAMES_PER_SEQUENCE },
     (_, index) =>
-      `/heroframe/${sequence}/frame_${String(index + 1).padStart(6, "0")}.webp`
+      `/heroframe/${sequence}/frame_${String(index + 1).padStart(6, "0")}.${FRAME_EXTENSIONS[sequence]}`
   )
 );
 const TOTAL_FRAMES = FRAME_URLS.length;
@@ -20,32 +25,42 @@ const TEXT_OVERLAYS = [
   {
     startFrame: sequenceFrameIndex("hero1", 18),
     endFrame: sequenceFrameIndex("hero1", 190),
-    text: "CRAFTED WITH PASSION",
-    lead: "CRAFTED WITH",
-    highlight: "PASSION",
+    text: "Happiness in Every Bite",
+    lead: "Happiness in",
+    highlight: "Every Bite",
     color: "white",
-    description:
-      "Exceptional cakes, baked with the finest ingredients and a passion for perfection.",
+    highlightColor: "red",
+    highlightUnderline: true,
+    heroStyle: true,
+    description: "Making every moment a little sweeter.",
   },
   {
     startFrame: sequenceFrameIndex("hero2", 100),
     endFrame: sequenceFrameIndex("hero2", 190),
-    text: "FRESHLY MADE, EVERY DAY",
-    lead: "FRESHLY MADE,",
-    highlight: "EVERY DAY",
+    text: "Freshly Made, Every Day",
+    lead: "Freshly Made,",
+    singleLineLead: true,
+    highlight: "Every Day",
+    highlightShiftRight: true,
     color: "white",
-    description:
-      "Freshly prepared each day with quality ingredients and a little extra care.",
+    highlightColor: "white",
+    heroStyle: true,
+    singleLineDescription: true,
+    description: "Freshly made daily with care.",
   },
   {
     startFrame: sequenceFrameIndex("hero3", 58),
     endFrame: sequenceFrameIndex("hero3", 190),
-    text: "BAKED WITH LOVE",
-    lead: "BAKED WITH",
-    highlight: "LOVE",
+    text: "Baked With Love",
+    lead: "Baked With",
+    highlight: "Love",
     color: "chocolate",
-    description:
-      "Baked with care, using the finest ingredients for a taste worth sharing.",
+    headingColor: "red",
+    highlightUnderline: true,
+    heroStyle: true,
+    descriptionColor: "red",
+    singleLineDescription: true,
+    description: "Freshly baked daily with care.",
   },
 ];
 
@@ -503,40 +518,89 @@ export default function Hero2Sequence() {
               ref={(element) => {
                 textOverlayRefs.current[index] = element;
               }}
-              className="hero-scroll-overlay col-start-1 row-start-1 w-full max-w-[90vw] text-left"
+              className={`hero-scroll-overlay col-start-1 row-start-1 w-full text-left ${
+                overlay.heroStyle
+                  ? "ml-5 max-w-[460px]"
+                  : "max-w-[90vw]"
+              }`}
               style={{
                 opacity: 0,
                 visibility: "hidden",
-                transform: "translate3d(0, 14px, 0)",
+                transform: overlay.heroStyle
+                  ? "translate3d(0, -16px, 0)"
+                  : "translate3d(0, 14px, 0)",
               }}
             >
               <h2
-                className="text-4xl font-black uppercase leading-[0.84] tracking-[-0.045em] sm:text-5xl md:text-6xl lg:text-7xl"
-                style={{ fontFamily: "'Playfair Display', Georgia, serif" }}
+                className={`leading-[1.15] ${
+                  overlay.heroStyle
+                    ? "text-[60px] font-semibold sm:text-[68px] md:text-[88px]"
+                    : "text-4xl font-bold sm:text-5xl md:text-6xl lg:text-7xl"
+                }`}
+                style={{ fontFamily: "'Dancing Script', cursive" }}
               >
                 <span
                   className={`block ${
-                    overlay.color === "chocolate"
-                      ? "text-[#5b2c1a]"
-                      : "text-[#f5ecd9]"
+                    overlay.headingColor === "red"
+                      ? "text-[#ef4444]"
+                      : overlay.color === "chocolate"
+                        ? "text-[#5b2c1a]"
+                        : "text-[#f5ecd9]"
+                  } ${overlay.heroStyle ? "ml-6" : ""} ${
+                    overlay.singleLineLead ? "whitespace-nowrap" : ""
                   }`}
                 >
                   {overlay.lead}
                 </span>
-                <span className="hero-gold-text block italic">
+                <span
+                  className={`block ${
+                    overlay.headingColor === "red"
+                      ? "text-[#ef4444]"
+                      : overlay.highlightColor === "red"
+                        ? "text-[#ef4444]"
+                        : overlay.highlightColor === "white"
+                          ? "text-[#f5ecd9]"
+                          : "hero-gold-text"
+                  } ${overlay.highlightUnderline ? "hero-red-underline" : ""} ${
+                    overlay.highlightShiftRight ? "ml-10" : ""
+                  }`}
+                >
                   {overlay.highlight}
+                  {overlay.highlightUnderline && (
+                    <svg
+                      aria-hidden="true"
+                      className="hero-red-swoosh"
+                      viewBox="0 0 166 32"
+                    >
+                      <path d="M2 18 C7 22 12 27 20 26 C55 18 106 1 145 4 C153 5 160 7 164 9 C159 8 153 7 147 7 C108 5 57 21 22 29 C14 31 7 23 2 18Z" />
+                    </svg>
+                  )}
                 </span>
               </h2>
-              <p
-                className={`mt-3 max-w-sm text-xs italic leading-relaxed sm:mt-5 sm:text-sm md:text-base ${
-                  overlay.color === "chocolate"
-                    ? "text-[#5b2c1a]"
-                    : "text-[#f5ecd9]/90"
-                }`}
-                style={{ fontFamily: "'Playfair Display', Georgia, serif" }}
-              >
-                {overlay.description}
-              </p>
+              {overlay.description && (
+                <p
+                  className={`mt-3 max-w-sm leading-relaxed sm:mt-5 ${
+                    overlay.heroStyle
+                      ? overlay.descriptionColor === "red"
+                        ? "text-[11px] font-medium uppercase tracking-[0.12em] text-[#ef4444] sm:text-xs md:text-sm"
+                        : "text-[11px] font-medium uppercase tracking-[0.12em] text-white sm:text-xs md:text-sm"
+                      : overlay.highlightColor === "red"
+                        ? "text-xs font-medium italic text-white sm:text-sm md:text-base"
+                        : overlay.color === "chocolate"
+                          ? "text-xs italic text-[#5b2c1a] sm:text-sm md:text-base"
+                          : "text-xs italic text-[#f5ecd9]/90 sm:text-sm md:text-base"
+                  } ${overlay.heroStyle ? "mx-auto text-center" : ""} ${
+                    overlay.singleLineDescription ? "whitespace-nowrap" : ""
+                  }`}
+                  style={{
+                    fontFamily: overlay.heroStyle
+                      ? "'Bebas Neue', sans-serif"
+                      : "'Playfair Display', Georgia, serif",
+                  }}
+                >
+                  {overlay.description}
+                </p>
+              )}
             </div>
           ))}
         </div>

@@ -58,14 +58,20 @@ export default function Story() {
 
             {/* Main Statement */}
             <h2
-              className="text-[#fff8ed] tracking-wide leading-[1.05] mb-8 uppercase"
+              className="text-[#fff8ed] tracking-wide leading-[1.05] mb-8 font-semibold"
               style={{
-                fontFamily: "'Bebas Neue', sans-serif",
+                fontFamily: "'Dancing Script', cursive",
                 fontSize: "clamp(2.4rem, 7vw, 5.5rem)",
               }}
             >
-              {t(STORY_CONTENT.heading)}{" "}
-              <span className="text-red-400">{STORY_CONTENT.heading.highlight}</span>
+              {t(STORY_CONTENT.heading)}
+              <span
+                className="block whitespace-nowrap"
+                style={{ fontSize: "clamp(2rem, 5.5vw, 4.5rem)" }}
+              >
+                {STORY_CONTENT.heading.highlightLead}{" "}
+                <span className="text-red-400">{STORY_CONTENT.heading.highlight}</span>
+              </span>
             </h2>
 
             {/* Paragraphs */}

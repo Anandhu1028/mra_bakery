@@ -7,8 +7,8 @@ import { useSmoothScroll } from "@/context/SmoothScrollContext";
 const SEQUENCES = ["hero1", "hero2", "hero3"];
 const FRAMES_PER_SEQUENCE = 190;
 const FRAME_EXTENSIONS = {
-  hero1: "png",
-  hero2: "png",
+  hero1: "webp",
+  hero2: "webp",
   hero3: "webp",
 };
 const FRAME_URLS = SEQUENCES.flatMap((sequence) =>

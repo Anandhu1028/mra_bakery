@@ -15,7 +15,7 @@ import Lenis from "lenis";
 
 export const DEBUG = process.env.NODE_ENV === "development";
 
-const REQUIRED_IMAGE_GROUPS = ["hero", "cake-sequence"];
+const REQUIRED_IMAGE_GROUPS = ["hero"];
 const KNOWN_IMAGE_GROUPS = [...REQUIRED_IMAGE_GROUPS, "cake-menu"];
 const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)";
 const SmoothScrollContext = createContext(null);

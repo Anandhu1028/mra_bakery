@@ -589,8 +589,6 @@ export default function CinematicFoodShowcase() {
         .to(stageRef.current, { opacity: 0, duration: 0.2, ease: "none" }, 0.8);
     }
 
-    ScrollTrigger.refresh();
-
     return () => {
       st.kill();
       curtainTimeline?.scrollTrigger?.kill();

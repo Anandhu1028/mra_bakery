@@ -161,7 +161,7 @@ export default function Preloader({ heroReady = false, onComplete }) {
   }, [triggerExit]);
 
   // -----------------------------------------------------------------------
-  // 3. Wait for fonts and the first 40 hero frames
+  // 3. Wait for fonts and the initial hero frame buffer
   // -----------------------------------------------------------------------
   useEffect(() => {
     let active = true;

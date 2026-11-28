@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useRef } from "react";
+import gsap from "gsap";
+import { ScrollTrigger } from "gsap/ScrollTrigger";
 import { useSmoothScroll } from "@/context/SmoothScrollContext";
 
 // ─── Frame Manifest ───────────────────────────────────────────────────────────
@@ -64,18 +66,9 @@ const TEXT_OVERLAYS = [
   },
 ];
 
-// ─── Scroll Phase Map ──────────────────────────────────────────────────────────
-const PHASES = {
-  play:    [0, 1.0],
-};
-
 // ─── Rendering & Loading Config ────────────────────────────────────────────────
 const SCROLL_HEIGHT_VH      = 2100;
 const BACKGROUND_COLOR      = "#000000";
-
-// Time-based LERP — frame-rate-independent interpolation constant (seconds).
-// A value of 0.09 means 90% of remaining distance covered every 100ms.
-const LERP_TAU              = 0.045; // exponential time constant (lower = faster catch-up)
 
 // Frame preloading buffer — wider on each side for fast scrollers
 const FRAME_AHEAD           = 24;   // frames to preload in scroll direction
@@ -83,6 +76,11 @@ const FRAME_BEHIND          = 6;    // frames to keep behind playhead
 const FRAME_EVICT_PADDING   = 6;    // extra hysteresis beyond keep window
 const MAX_CONCURRENT_LOADS  = 6;    // parallel fetches (HTTP/2 supports many)
 const INITIAL_PRELOAD_COUNT = 24;   // first batch loaded immediately on mount
+const INITIAL_READY_WINDOW  = 12;
+const INITIAL_READY_MIN     = 8;
+const NEXT_SEQUENCE_LOOKAHEAD = 36;
+const NEXT_SEQUENCE_PRELOAD = 8;
+const MAX_LOAD_ATTEMPTS     = 2;
 
 // ─── Utilities ────────────────────────────────────────────────────────────────
 function clamp(value) {
@@ -91,9 +89,7 @@ function clamp(value) {
 
 function frameIndexForProgress(progress, firstFrameReady) {
   if (!firstFrameReady) return 0;
-  const [playStart, playEnd] = PHASES.play;
-  if (progress < playStart) return 0;
-  const frameProgress = clamp((progress - playStart) / (playEnd - playStart));
+  const frameProgress = clamp(progress);
   return Math.min(TOTAL_FRAMES - 1, Math.round(frameProgress * (TOTAL_FRAMES - 1)));
 }
 
@@ -110,21 +106,20 @@ function textOpacityForFrame(frameIndex, startFrame, endFrame) {
 
 // ─── Component ────────────────────────────────────────────────────────────────
 export default function Hero2Sequence() {
-  const { markImagesReady } = useSmoothScroll() || {};
+  const { markImagesReady } = useSmoothScroll();
   const sectionRef      = useRef(null);
   const canvasRef       = useRef(null);
   const textOverlayRefs = useRef([]);
   const imagesRef       = useRef(new Array(TOTAL_FRAMES).fill(null));
-  const targetProgressRef  = useRef(0);
-  const currentProgressRef = useRef(0);
   const targetFrameRef  = useRef(0);
 
   // ── Main animation engine ─────────────────────────────────────────────────
   useEffect(() => {
     const section = sectionRef.current;
     const canvas  = canvasRef.current;
+    const sticky  = canvas?.parentElement;
     const images  = imagesRef.current;
-    if (!section || !canvas) return undefined;
+    if (!section || !canvas || !sticky) return undefined;
 
     const context = canvas.getContext("2d", { alpha: false });
     if (!context) return undefined;
@@ -133,36 +128,26 @@ export default function Hero2Sequence() {
     const queuedFrames   = new Set();
     const pendingImages  = new Map();
     const failedFrames   = new Set();
+    const frameAttempts  = new Map();
+    const retryTimers    = new Set();
+    const initialSettled = new Set();
+    const initialLoaded  = new Set();
     let activeLoads      = 0;
-    let animationFrameId = null;
     let lastDrawnFrame   = -1;
-    let lastRequestedFrame  = -1;
-    let lastEvictedFrame    = -Infinity;
+    let displayedFrame   = -1;
     let firstFrameReady  = false;
     let initialBatchStarted = false;
+    let initialReadySent = false;
     let disposed         = false;
-    let lastRafTime      = 0;
-    let lastLoggedPhase  = "";
     let scrollDirection  = 1;
 
-    // ── Phase / style update ──────────────────────────────────────────────────
-    const getActivePhase = (progress) => {
-      if (progress < PHASES.play[0]) return "A: frame hold";
-      if (progress < PHASES.play[1]) return "B: frame playback";
-      return "C: complete";
-    };
-
-    const updatePhaseStyles = (progress) => {
-      const opacity = firstFrameReady ? "1" : "0";
-      if (canvas.style.opacity !== opacity) canvas.style.opacity = opacity;
-
-      const currentFrame = frameIndexForProgress(progress, firstFrameReady);
+    const updateOverlays = (frameIndex) => {
       for (let i = 0; i < TEXT_OVERLAYS.length; i += 1) {
         const element = textOverlayRefs.current[i];
         if (!element) continue;
 
         const textOpacity = textOpacityForFrame(
-          currentFrame,
+          frameIndex,
           TEXT_OVERLAYS[i].startFrame,
           TEXT_OVERLAYS[i].endFrame
         );
@@ -174,30 +159,13 @@ export default function Hero2Sequence() {
         }
         element.style.transform = `translate3d(0, ${(1 - textOpacity) * 14}px, 0)`;
       }
-
-      // Phase logging (dev only, cheap — only fires on phase change)
-      const phase = getActivePhase(progress);
-      if (phase !== lastLoggedPhase) {
-        lastLoggedPhase = phase;
-        const f = frameIndexForProgress(progress, firstFrameReady) + 1;
-        console.log(`[Hero2] ${phase} | p=${progress.toFixed(3)} | f=${f}`);
-      }
     };
 
-    // ── Canvas draw ───────────────────────────────────────────────────────────
+    // Keep the last valid image on canvas until the exact requested frame decodes.
     const drawFrame = (requestedFrame, force = false) => {
       if (!canvas.width || !canvas.height) return;
 
-      // Find nearest loaded frame (search backwards first, then forward)
-      let frameIndex = -1;
-      for (let i = requestedFrame; i >= 0; i -= 1) {
-        if (images[i]) { frameIndex = i; break; }
-      }
-      if (frameIndex < 0) {
-        for (let i = requestedFrame + 1; i < TOTAL_FRAMES; i += 1) {
-          if (images[i]) { frameIndex = i; break; }
-        }
-      }
+      const frameIndex = images[requestedFrame] ? requestedFrame : displayedFrame;
       if (frameIndex < 0) return;
       if (!force && frameIndex === lastDrawnFrame) return;
 
@@ -212,9 +180,27 @@ export default function Hero2Sequence() {
 
       context.drawImage(image, drawX, drawY, drawWidth, drawHeight);
       lastDrawnFrame = frameIndex;
+      displayedFrame = frameIndex;
+      canvas.style.opacity = "1";
+      updateOverlays(frameIndex);
     };
 
-    // ── Frame loader using fetch + blob URL for maximum decode speed ──────────
+    const notifyInitialFrameSettled = (index, loaded) => {
+      if (index >= INITIAL_READY_WINDOW || initialReadySent) return;
+      initialSettled.add(index);
+      if (loaded) initialLoaded.add(index);
+
+      if (
+        initialLoaded.size >= INITIAL_READY_MIN ||
+        initialSettled.size === INITIAL_READY_WINDOW
+      ) {
+        initialReadySent = true;
+        markImagesReady("hero");
+        window.dispatchEvent(new Event("hero:ready"));
+      }
+    };
+
+    // ── Frame loader ─────────────────────────────────────────────────────────
     const loadFrame = (index) => {
       const url = FRAME_URLS[index];
       if (!url) return Promise.reject(new Error(`Invalid frame index ${index}`));
@@ -226,6 +212,7 @@ export default function Hero2Sequence() {
 
       return new Promise((resolve, reject) => {
         let settled = false;
+        let decodeStarted = false;
 
         const finish = () => {
           if (settled) return;
@@ -241,6 +228,8 @@ export default function Hero2Sequence() {
 
         // Use image.decode() for off-main-thread decode when available
         const tryDecode = () => {
+          if (settled || decodeStarted) return;
+          decodeStarted = true;
           if (typeof image.decode === "function") {
             image.decode()
               .then(finish)
@@ -278,8 +267,6 @@ export default function Hero2Sequence() {
     const startInitialBatch = () => {
       if (initialBatchStarted) return;
       initialBatchStarted = true;
-      // Load the first INITIAL_PRELOAD_COUNT frames immediately — this is the
-      // critical path for smooth playback as soon as the user starts scrolling
       for (let i = 1; i < Math.min(INITIAL_PRELOAD_COUNT, TOTAL_FRAMES); i += 1) {
         queueFrame(i);
       }
@@ -304,6 +291,8 @@ export default function Hero2Sequence() {
 
         queuedFrames.delete(nextIndex);
         activeLoads += 1;
+        const attempt = (frameAttempts.get(nextIndex) || 0) + 1;
+        frameAttempts.set(nextIndex, attempt);
 
         loadFrame(nextIndex)
           .then((image) => {
@@ -312,31 +301,42 @@ export default function Hero2Sequence() {
               return;
             }
             images[nextIndex] = image;
+            frameAttempts.delete(nextIndex);
+            notifyInitialFrameSettled(nextIndex, true);
+            evictDistantFrames(targetFrameRef.current);
 
             if (nextIndex === 0) {
               firstFrameReady = true;
-              try { markImagesReady?.("hero"); } catch (_) {}
-              resizeCanvas();
-              drawFrame(0, true);
-              updatePhaseStyles(currentProgressRef.current);
-              window.dispatchEvent(new Event("hero:ready"));
+              drawFrame(targetFrameRef.current, true);
               startInitialBatch();
-            } else {
-              const currentFrame = frameIndexForProgress(currentProgressRef.current, firstFrameReady);
-              if (currentFrame === nextIndex) {
-                drawFrame(currentFrame);
-              }
+            } else if (!firstFrameReady) {
+              firstFrameReady = true;
+              drawFrame(nextIndex, true);
+              startInitialBatch();
             }
 
-            // Kick off more loads around current playhead
+            if (targetFrameRef.current === nextIndex) {
+              drawFrame(nextIndex);
+            }
+
             const rect = section.getBoundingClientRect();
             if (firstFrameReady && rect.top <= window.innerHeight && rect.bottom >= 0) {
               queueFramesAround(targetFrameRef.current);
             }
           })
           .catch((err) => {
-            if (!disposed) {
+            if (!disposed && attempt < MAX_LOAD_ATTEMPTS) {
+              const retryTimer = window.setTimeout(() => {
+                retryTimers.delete(retryTimer);
+                if (!disposed) {
+                  queueFrame(nextIndex);
+                  pumpQueue();
+                }
+              }, 250 * attempt);
+              retryTimers.add(retryTimer);
+            } else if (!disposed) {
               failedFrames.add(nextIndex);
+              notifyInitialFrameSettled(nextIndex, false);
               console.warn(`[Hero2] Frame ${nextIndex + 1} failed:`, err.message || err);
               if (nextIndex === 0) startInitialBatch();
             }
@@ -355,19 +355,77 @@ export default function Hero2Sequence() {
       const first = Math.max(0, targetIndex - behind);
       const last  = Math.min(TOTAL_FRAMES - 1, targetIndex + ahead);
       for (let i = first; i <= last; i += 1) queueFrame(i);
+
+      const currentSequenceStart =
+        Math.floor(targetIndex / FRAMES_PER_SEQUENCE) * FRAMES_PER_SEQUENCE;
+      if (scrollDirection > 0) {
+        const nextSequenceStart = currentSequenceStart + FRAMES_PER_SEQUENCE;
+        if (
+          nextSequenceStart < TOTAL_FRAMES &&
+          targetIndex >= nextSequenceStart - NEXT_SEQUENCE_LOOKAHEAD
+        ) {
+          const preloadEnd = Math.min(
+            TOTAL_FRAMES,
+            nextSequenceStart + NEXT_SEQUENCE_PRELOAD
+          );
+          for (let i = nextSequenceStart; i < preloadEnd; i += 1) {
+            queueFrame(i);
+          }
+        }
+      } else if (
+        currentSequenceStart > 0 &&
+        targetIndex <= currentSequenceStart + NEXT_SEQUENCE_LOOKAHEAD
+      ) {
+        const preloadStart = Math.max(
+          0,
+          currentSequenceStart - NEXT_SEQUENCE_PRELOAD
+        );
+        for (let i = preloadStart; i < currentSequenceStart; i += 1) {
+          queueFrame(i);
+        }
+      }
       pumpQueue();
     };
 
     const evictDistantFrames = (targetIndex) => {
-      const displayedIndex = frameIndexForProgress(currentProgressRef.current, firstFrameReady);
+      const displayedIndex =
+        displayedFrame >= 0 ? displayedFrame : targetFrameRef.current;
       const behind = scrollDirection > 0 ? FRAME_BEHIND : FRAME_AHEAD;
       const ahead = scrollDirection > 0 ? FRAME_AHEAD : FRAME_BEHIND;
-      const keepFrom    = Math.min(targetIndex, displayedIndex) - behind - FRAME_EVICT_PADDING;
-      const keepThrough = Math.max(targetIndex, displayedIndex) + ahead + FRAME_EVICT_PADDING;
+      let keepFrom =
+        Math.min(targetIndex, displayedIndex) - behind - FRAME_EVICT_PADDING;
+      let keepThrough =
+        Math.max(targetIndex, displayedIndex) + ahead + FRAME_EVICT_PADDING;
+      const currentSequenceStart =
+        Math.floor(targetIndex / FRAMES_PER_SEQUENCE) * FRAMES_PER_SEQUENCE;
 
-      // Always keep frame 0 cached (first frame, shown before scroll)
+      if (scrollDirection > 0) {
+        const nextSequenceStart = currentSequenceStart + FRAMES_PER_SEQUENCE;
+        if (
+          nextSequenceStart < TOTAL_FRAMES &&
+          targetIndex >= nextSequenceStart - NEXT_SEQUENCE_LOOKAHEAD
+        ) {
+          keepThrough = Math.max(
+            keepThrough,
+            nextSequenceStart + NEXT_SEQUENCE_PRELOAD - 1
+          );
+        }
+      } else if (
+        currentSequenceStart > 0 &&
+        targetIndex <= currentSequenceStart + NEXT_SEQUENCE_LOOKAHEAD
+      ) {
+        keepFrom = Math.min(
+          keepFrom,
+          currentSequenceStart - NEXT_SEQUENCE_PRELOAD
+        );
+      }
+
       for (let i = 1; i < images.length; i += 1) {
-        if (images[i] && (i < keepFrom || i > keepThrough)) {
+        if (
+          images[i] &&
+          i !== displayedFrame &&
+          (i < keepFrom || i > keepThrough)
+        ) {
           images[i].removeAttribute("src");
           images[i] = null;
         }
@@ -376,49 +434,6 @@ export default function Hero2Sequence() {
         if (i > 0 && (i < keepFrom || i > keepThrough)) {
           queuedFrames.delete(i);
         }
-      }
-    };
-
-    // ── Time-based animation loop (frame-rate-independent) ────────────────────
-    const animate = (now) => {
-      animationFrameId = null;
-
-      // Time-based exponential lerp — produces the same visual speed at 60fps
-      // AND 120fps / 144fps by using elapsed time (dt) instead of frame count.
-      const dt = lastRafTime > 0 ? Math.min((now - lastRafTime) / 1000, 0.1) : 0.016;
-      lastRafTime = now;
-
-      const target = targetProgressRef.current;
-      const diff   = target - currentProgressRef.current;
-      const alpha  = 1 - Math.exp(-dt / LERP_TAU); // frame-rate-independent factor
-      const next   = Math.abs(diff) < 0.0003
-        ? target
-        : currentProgressRef.current + diff * alpha;
-      currentProgressRef.current = next;
-
-      updatePhaseStyles(next);
-
-      const frameIndex = frameIndexForProgress(next, firstFrameReady);
-      if (frameIndex !== lastRequestedFrame) {
-        lastRequestedFrame = frameIndex;
-        drawFrame(frameIndex);
-
-        // Evict only every 10 frame steps to avoid GC pressure on main thread
-        if (Math.abs(frameIndex - lastEvictedFrame) >= 10) {
-          lastEvictedFrame = frameIndex;
-          evictDistantFrames(targetFrameRef.current);
-        }
-      }
-
-      if (next !== target) {
-        animationFrameId = requestAnimationFrame(animate);
-      }
-    };
-
-    const scheduleAnimation = () => {
-      if (animationFrameId === null) {
-        lastRafTime = 0; // reset so first tick uses a sane dt
-        animationFrameId = requestAnimationFrame(animate);
       }
     };
 
@@ -437,49 +452,48 @@ export default function Hero2Sequence() {
       context.imageSmoothingEnabled = true;
       context.imageSmoothingQuality = "high";
       lastDrawnFrame = -1;
-      drawFrame(frameIndexForProgress(currentProgressRef.current, firstFrameReady), true);
+      if (displayedFrame >= 0) drawFrame(displayedFrame, true);
     };
 
-    // ── Scroll handler ────────────────────────────────────────────────────────
-    const updateScrollState = () => {
-      const sectionRect = section.getBoundingClientRect();
-      const scrollRange = sectionRect.height - window.innerHeight;
-      const progress    = scrollRange > 0 ? clamp(-sectionRect.top / scrollRange) : 0;
+    const updateScrollState = (progress) => {
       const targetIndex = frameIndexForProgress(progress, firstFrameReady);
 
       if (targetIndex !== targetFrameRef.current) {
         scrollDirection = targetIndex > targetFrameRef.current ? 1 : -1;
       }
-      targetProgressRef.current = progress;
       targetFrameRef.current    = targetIndex;
 
       if (firstFrameReady) {
         queueFramesAround(targetIndex);
         evictDistantFrames(targetIndex);
       }
-
-      scheduleAnimation();
-    };
-
-    const handleResize = () => {
-      resizeCanvas();
-      updateScrollState();
+      drawFrame(targetIndex);
     };
 
     // ── Init ──────────────────────────────────────────────────────────────────
+    gsap.registerPlugin(ScrollTrigger);
     resizeCanvas();
-    updateScrollState();
     queueFrame(0);    // frame 0 is highest priority — always load first
     pumpQueue();
 
-    window.addEventListener("scroll", updateScrollState, { passive: true });
-    window.addEventListener("resize", handleResize);
+    const resizeObserver = new ResizeObserver(resizeCanvas);
+    resizeObserver.observe(sticky);
+    const scrollTrigger = ScrollTrigger.create({
+      trigger: section,
+      start: "top top",
+      end: "bottom bottom",
+      invalidateOnRefresh: true,
+      onUpdate: (self) => updateScrollState(self.progress),
+      onRefresh: (self) => updateScrollState(self.progress),
+    });
+    updateScrollState(scrollTrigger.progress);
 
     return () => {
       disposed = true;
-      window.removeEventListener("scroll", updateScrollState);
-      window.removeEventListener("resize", handleResize);
-      if (animationFrameId !== null) cancelAnimationFrame(animationFrameId);
+      scrollTrigger.kill();
+      resizeObserver.disconnect();
+      for (const timer of retryTimers) window.clearTimeout(timer);
+      retryTimers.clear();
       queuedFrames.clear();
       for (const image of pendingImages.values()) image.removeAttribute("src");
       pendingImages.clear();
